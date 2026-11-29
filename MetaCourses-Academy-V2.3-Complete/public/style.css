@@ -37,3 +37,12 @@ main section[id]{scroll-margin-top:90px}
 .pilot-login{max-width:min(540px,92vw);padding:35px}.pilot-login h2{font:36px Georgia,serif;color:#ffe3b1}.pilot-login label,.pilot-login input{display:block;width:100%;margin:12px 0}.pilot-login #pilot-error{color:#ffbcb5}.pilot-login::backdrop{background:#060b18bb;backdrop-filter:blur(5px)}
 
 .native-reader{width:100%;height: min(76vh,850px);min-height:420px;border:1px solid #aa854855;border-radius:12px;background:#090f20}
+
+/* Full-window reader fallback, independent of the browser Fullscreen API. */
+.reader-launch{display:flex;justify-content:flex-end;margin:12px 0 8px}.reader-launch a{font-size:.85rem}
+#journey.reader-expanded[open]{position:fixed;inset:0;width:100vw;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;border-radius:0;overflow:hidden;animation:none;transform:none;background:#090f20}
+#journey.reader-expanded>form{position:absolute;top:0;right:0;z-index:5;margin:0;padding:4px;background:#0a1020}
+#journey.reader-expanded>form .close{position:static;margin:0;padding:4px 12px}
+#journey.reader-expanded #dialog-body{position:absolute;inset:38px 0 0;display:block;margin:0;padding:0;overflow:hidden}
+#journey.reader-expanded #dialog-body>*:not(iframe.native-reader){display:none!important}
+#journey.reader-expanded iframe.native-reader{display:block;width:100%;height:100%;min-height:0;border:0;border-radius:0}
