@@ -1,0 +1,30 @@
+[build]
+  publish = "public"
+  functions = "netlify/functions"
+  command = "node --version"
+[build.environment]
+  NODE_VERSION = "22"
+[functions]
+  node_bundler = "esbuild"
+  included_files = ["public/assets/demo-cover.jpg", "public/assets/demo-illustration.jpg", "public/demo/module-01.pdf"]
+[[redirects]]
+  from = "/api/*"
+  to = "/.netlify/functions/api/:splat"
+  status = 200
+  force = true
+[[redirects]]
+  from = "/books/*"
+  to = "/.netlify/functions/api/books/:splat"
+  status = 200
+  force = true
+[[redirects]]
+  from = "/campus-books/*"
+  to = "/.netlify/functions/api/campus-books/:splat"
+  status = 200
+  force = true
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "same-origin"
+    X-Robots-Tag = "noindex, nofollow"
