@@ -57,21 +57,52 @@ async function publishPdf(store,engine,m,route,body,opts){
  const c=cr.data;if(c.enrolledFrom||!c.bookPdf||c.modules.filter(x=>x.ready).length!==c.count)return fail('Complete the entire original course before publishing.');
  if(c.bookFlipbook)return {code:200,data:c};
  const rel=id+'/'+c.bookPdf,entry=m.files[rel];if(!entry?.size)return fail('The complete PDF is unavailable.',409);
- // Do not exceed the configured plan allowance; fail closed if quota cannot be verified.
- if(!opts.mock){if(!opts.heyzineKey)return fail('Heyzine management key is needed to check publication capacity.',503);try{const q=await fetch('https://heyzine.com/api1/flipbook-list',{headers:{Authorization:'Bearer '+opts.heyzineKey},signal:AbortSignal.timeout(15000)});const books=await q.json();if(!q.ok||!Array.isArray(books))throw Error();if(books.length>=opts.heyzineLimit)return fail('Heyzine publication allowance reached. Complete PDF and library edition are safe.',409);}catch{return fail('Unable to verify Heyzine account capacity. Complete PDF is safe.',503);}}
+ // One stable export URL per revision. Recover by exact private note, then poll the same async request.
+ const pointer='heyzine/revision/'+sha(rel+':'+entry.hash),attemptKey=pointer+'/attempt';
+ let attempt=await store.get(attemptKey,{type:'json'});
+ const marker='MetaCourses:'+id+':'+entry.hash;
+ const validLink=link=>typeof link==='string'&&/^https:\/\/heyzine\.com\/flip-book\/[a-zA-Z0-9-]+\.html$/.test(link);
+ const finish=async link=>{const result=await invoke(engine,'POST',courseRoute+'/bookstatus',{url:link,message:'Complete course flipbook published.'});return result.code>=300?result:{...result,publicationTicket:await store.get(pointer,{type:'text'})};};
+ if(attempt?.state==='processed'&&validLink(attempt.link))return finish(attempt.link);
+ let books=[];
+ if(!opts.mock){
+  if(!opts.heyzineKey)return fail('Heyzine management key is needed to check publication capacity.',503);
+  try{const q=await fetch('https://heyzine.com/api1/flipbook-list',{headers:{Authorization:'Bearer '+opts.heyzineKey},signal:AbortSignal.timeout(15000)});books=await q.json();if(!q.ok||!Array.isArray(books))return fail('Heyzine catalogue request failed (HTTP '+q.status+'). Check the management key and plan.',503);}catch{return fail('Could not contact the Heyzine catalogue. Your complete PDF is safe.',503);}
+  const matches=books.filter(x=>x.private===marker&&Number(x.pages)===Number(c.bookPages)&&validLink(x.links?.base));
+  if(matches.length===1){await store.setJSON(attemptKey,{...attempt,state:'processed',link:matches[0].links.base});return finish(matches[0].links.base);}
+  if(matches.length>1)return fail('Multiple Heyzine books match this revision. Attach the correct existing link.',409);
+ }
+ const legacy=attempt&&!attempt.payload;
+ if(legacy&&body.retryConfirmed!==true)return fail('Previous conversion not confirmed. Check Heyzine, then use Publish complete book to retry the existing PDF.',409);
+ const fresh=!attempt||attempt.state==='failed';
+ if(attempt?.state==='failed'&&body.retryConfirmed!==true)return fail('Heyzine reported a failed conversion. Check the dashboard and retry manually.',409);
+ if(!opts.mock&&books.length>=opts.heyzineLimit)return fail('Heyzine publication allowance reached. Complete PDF and library edition are safe.',409);
  let origin;try{const u=new URL(opts.siteUrl);if(u.protocol!=='https:'||u.username||u.password)throw Error();origin=u.origin;}catch{return fail('Netlify site URL is unavailable or not HTTPS.',503);}
- const pointer='heyzine/revision/'+sha(rel+':'+entry.hash);const attemptKey=pointer+'/attempt';if(await store.get(attemptKey,{type:'json'}))return fail('A previous conversion may have created a flipbook. Check Heyzine before attempting another; attach the complete book link if present.',409);
- let token=await store.get(pointer,{type:'text'});if(!/^[a-f0-9]{64}$/.test(token||'')){token=randomBytes(32).toString('hex');await store.set(pointer,token);}
+ let token=await store.get(pointer,{type:'text'});
+ if(fresh||! /^[a-f0-9]{64}$/.test(token||'')){token=randomBytes(32).toString('hex');await store.set(pointer,token);}
  const ticket={rel,hash:entry.hash,expires:Date.now()+30*60000};await store.setJSON(exportKey(token),ticket);
  const pdf=origin+'/.netlify/functions/api/export/'+token;
- const payload={pdf,client_id:opts.client,title:c.plan.title,subtitle:c.plan.subtitle||"Complete course",full_screen:true,prev_next:true,download:false,share:false,page_effect:'book',background_color:'071126'};
+ // Preserve the previous request's parameters when retrying a legacy attempt. New attempts carry an exact catalogue marker.
+ const request=(!fresh&&attempt?.payload)||{pdf,title:c.plan.title,subtitle:c.plan.subtitle||'Complete course',full_screen:true,prev_next:true,download:false,share:false,page_effect:'book',background_color:'071126',...(!legacy?{private_note:marker}:{})};
+ const payload={...request,client_id:opts.client};
+ // Verify that the direct PDF URL is publicly retrievable without a pilot session before sending it to Heyzine.
+ if(!opts.mock){try{const r=await fetch(request.pdf,{method:'HEAD',redirect:'manual',signal:AbortSignal.timeout(15000)});if(!r.ok||!r.headers.get('content-type')?.includes('application/pdf'))return fail('Heyzine PDF export check failed (HTTP '+r.status+'). The direct PDF must be accessible without sign-in or redirects.',502);}catch{return fail('The direct PDF export could not be reached. Your complete PDF is safe.',502);}}
+ attempt={at:attempt?.at||Date.now(),payload:request,state:'pending'};await store.setJSON(attemptKey,attempt);
  let link;
- const claim=await store.setJSON(attemptKey,{at:Date.now()},{onlyIfNew:true});if(!claim.modified)return fail("Publication already attempted. Check Heyzine.",409);
- try{
-  if(opts.mock&&!opts.publishFetch){link='https://heyzine.com/flip-book/mock-publication.html';}
-  else{const r=await (opts.publishFetch||fetch)('https://heyzine.com/api1/rest',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(240000)});const j=await r.json();if(!r.ok||j.error||j.success===false)throw Error('Provider rejected conversion');link=j.url;}
-  if(typeof link!=='string'||!/^https:\/\/heyzine\.com\/flip-book\/[a-zA-Z0-9-]+\.html$/.test(link))throw Error('Missing supported flipbook link');
- }catch{return fail('Heyzine conversion was not confirmed. Your PDF is safe. Check your Heyzine dashboard before retrying; an earlier request may have created a flipbook.',502);}
+ if(opts.mock&&!opts.publishFetch){link='https://heyzine.com/flip-book/mock-publication.html';}
+ else{
+  // Heyzine documents repeated calls with identical parameters as status checks, not new conversions.
+  for(let n=0;n<30;n++){
+   let r,j;try{r=await (opts.publishFetch||fetch)('https://heyzine.com/api1/async',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(15000)});j=await r.json();}catch{return fail('Heyzine did not return a readable response. Retry to check the same conversion; no new textbook is needed.',502);}
+   if(j?.state==='failed'){await store.setJSON(attemptKey,{...attempt,state:'failed'});return fail('Heyzine reported that conversion failed (HTTP '+r.status+'). Check Heyzine before retrying.',502);}
+   if(!r.ok||j?.error||j?.success===false)return fail('Heyzine rejected the conversion request (HTTP '+r.status+'). Check the Client ID, API access and account allowance. Retrying checks the same request.',502);
+   if(j?.state==='processed'&&validLink(j.url)){link=j.url;break;}
+   if(j?.state!=='started')return fail('Heyzine returned an unexpected conversion status. Check your dashboard, then retry the same request.',502);
+   if(n<29)await sleep(opts.mock?1:4000);
+  }
+ }
+ if(!validLink(link))return fail('Heyzine conversion is still pending. Use Publish complete book to check the same request again.',409);
+ await store.setJSON(attemptKey,{...attempt,state:'processed',link});
  const result=await invoke(engine,'POST',courseRoute+'/bookstatus',{url:link,message:'Complete course flipbook published.'});
  if(result.code>=300)return result;
  return {...result,publicationTicket:token};
