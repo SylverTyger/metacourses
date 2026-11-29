@@ -34,7 +34,7 @@ async function renew(store,id,lane){const key=lockKey(lane),l=await store.getWit
 export async function invoke(engine,method,route,body){const req=Readable.from(body===undefined?[]:[JSON.stringify(body)]);Object.assign(req,{method,url:route,headers:{host:'127.0.0.1:4177',origin:'http://127.0.0.1:4177','content-type':'application/json'}});let code=500,data={error:'No response'};const res={headersSent:false,writeHead(n){code=n;this.headersSent=true;return this},end(b){data=JSON.parse(String(b));}};await engine.handler(req,res);return {code,data};}
 function make(dir,opts){return createEngine({root:opts.root,data:dir,key:opts.key,client:opts.client,heyzineKey:opts.heyzineKey,textModel:opts.textModel,imageModel:opts.imageModel,mock:opts.mock});}
 const tmp=()=>fs.mkdtempSync(path.join(os.tmpdir(),'mc-academy-'));
-export async function readState(store,route,opts){const dir=tmp();try{const m=await manifest(store);await hydrate(store,dir,m,false);const result=await invoke(make(dir,opts),'GET',route);const current=await lock(store),active=current&&m.active?.job===current.id?m.active.course:null;const stale=!current&&m.active?.course;const overlay=c=>{if(c?.id===active)return {...c,busy:true};if(c?.id===stale&&!c.error)return {...c,busy:false,error:'Previous background task was interrupted. Resume the unfinished module.'};return c;};if(Array.isArray(result.data)&&['/api/activity','/api/courses'].includes(route))result.data=result.data.map(overlay);else if(/^\/api\/courses\/[0-9a-f-]{36}$/.test(route))result.data=overlay(result.data);else if(route==='/api/status')result.data={...result.data,busy:!!current,online:true};return result;}finally{fs.rmSync(dir,{recursive:true,force:true});}}
+export async function readState(store,route,opts){const dir=tmp();try{const m=await manifest(store);await hydrate(store,dir,m,false);const result=await invoke(make(dir,opts),'GET',route);const current=await lock(store),active=current&&m.active?.job===current.id?m.active.course:null;const stale=!current&&m.active?.course;const publishing=await lock(store,'publication');const overlay=c=>{if(c?.id&&publishing?.course===c.id)c={...c,publishing:true};if(c?.id===active)return {...c,busy:true};if(c?.id===stale&&!c.error)return {...c,busy:false,error:'Previous background task was interrupted. Resume the unfinished module.'};return c;};if(Array.isArray(result.data)&&['/api/activity','/api/courses'].includes(route))result.data=result.data.map(overlay);else if(/^\/api\/courses\/[0-9a-f-]{36}$/.test(route))result.data=overlay(result.data);else if(route==='/api/status')result.data={...result.data,busy:!!current,online:true};return result;}finally{fs.rmSync(dir,{recursive:true,force:true});}}
 export async function asset(store,route,range){let rel=route.replace(/^\/books\//,'').replace(/^\/campus-books\//,'campus-catalogue/');if(!/^([0-9a-f-]{36}\/(cover\.jpg|complete-course\.pdf|chapter-\d+(?:-v2)?\.pdf|chapter-\d+-art-\d+\.jpg)|campus-catalogue\/[0-9a-f-]{36}\/cover\.jpg)$/.test(rel))return response({error:'Not found'},404);const m=await manifest(store),entry=m.files[rel];if(!entry||!entry.size)return response({error:'Not found'},404);const b=await store.get('asset/'+entry.hash,{type:'arrayBuffer'});if(!b)return response({error:'Not found'},404);const headers={'Content-Type':rel.endsWith('.pdf')?'application/pdf':'image/jpeg','Cache-Control':'private, no-store','Accept-Ranges':'bytes','X-Content-Type-Options':'nosniff'};if(range){const match=range.match(/^bytes=(\d*)-(\d*)$/);if(!match||(!match[1]&&!match[2]))return new Response(null,{status:416,headers:{...headers,'Content-Range':`bytes */${b.byteLength}`}});const start=match[1]?Number(match[1]):Math.max(0,b.byteLength-Number(match[2]));const end=match[1]&&match[2]?Math.min(Number(match[2]),b.byteLength-1):b.byteLength-1;if(start>=b.byteLength||end<start)return new Response(null,{status:416,headers:{...headers,'Content-Range':`bytes */${b.byteLength}`}});return new Response(b.slice(start,end+1),{status:206,headers:{...headers,'Content-Range':`bytes ${start}-${end}/${b.byteLength}`,'Content-Length':String(end-start+1)}});}return new Response(b.byteLength>4_000_000?new Blob([b]).stream():b,{headers:{...headers,'Content-Length':String(b.byteLength)}});}
 // Explicit publication only. A random capability grants temporary access to one PDF revision.
 const exportKey=token=>'heyzine/export/'+token;
@@ -55,28 +55,46 @@ async function publishPdf(store,engine,m,route,body,opts){
  if(!opts.client&&!opts.mock)return fail('Heyzine Client ID is not configured in Netlify.',503);
  const cr=await invoke(engine,'GET',courseRoute);if(cr.code!==200)return cr;
  const c=cr.data;if(c.enrolledFrom||!c.bookPdf||c.modules.filter(x=>x.ready).length!==c.count)return fail('Complete the entire original course before publishing.');
- if(c.bookFlipbook)return {code:200,data:c};
+
  const rel=id+'/'+c.bookPdf,entry=m.files[rel];if(!entry?.size)return fail('The complete PDF is unavailable.',409);
  // One stable export URL per revision. Recover by exact private note, then poll the same async request.
  const pointer='heyzine/revision/'+sha(rel+':'+entry.hash),attemptKey=pointer+'/attempt';
  let attempt=await store.get(attemptKey,{type:'json'});
  const marker='MetaCourses:'+id+':'+entry.hash;
  const validLink=link=>typeof link==='string'&&/^https:\/\/heyzine\.com\/flip-book\/[a-zA-Z0-9-]+\.html$/.test(link);
- const finish=async link=>{const result=await invoke(engine,'POST',courseRoute+'/bookstatus',{url:link,message:'Complete course flipbook published.'});return result.code>=300?result:{...result,publicationTicket:await store.get(pointer,{type:'text'})};};
- if(attempt?.state==='processed'&&validLink(attempt.link))return finish(attempt.link);
- let books=[];
- if(!opts.mock){
-  if(!opts.heyzineKey)return fail('Heyzine management key is needed to check publication capacity.',503);
-  try{const q=await fetch('https://heyzine.com/api1/flipbook-list',{headers:{Authorization:'Bearer '+opts.heyzineKey},signal:AbortSignal.timeout(15000)});books=await q.json();if(!q.ok||!Array.isArray(books))return fail('Heyzine catalogue request failed (HTTP '+q.status+'). Check the management key and plan.',503);}catch{return fail('Could not contact the Heyzine catalogue. Your complete PDF is safe.',503);}
-  const matches=books.filter(x=>x.private===marker&&Number(x.pages)===Number(c.bookPages)&&validLink(x.links?.base));
-  if(matches.length===1){await store.setJSON(attemptKey,{...attempt,state:'processed',link:matches[0].links.base});return finish(matches[0].links.base);}
-  if(matches.length>1)return fail('Multiple Heyzine books match this revision. Attach the correct existing link.',409);
+ const management=opts.managementFetch||fetch;
+ async function manage(endpoint,body){
+  const r=await management('https://heyzine.com/api1/'+endpoint,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+opts.heyzineKey,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(15000)});
+  const j=await r.json();if(!r.ok||j?.success===false||j?.error)throw Error('Heyzine '+endpoint+' failed (HTTP '+r.status+').');return j;
  }
+ const list=async()=>{const books=await manage('flipbook-list');if(!Array.isArray(books))throw Error('Invalid Heyzine catalogue response.');return books;};
+ const simulated=opts.mock&&!opts.managementFetch;
+ const finish=async(link,flipId)=>{
+  if(!simulated){try{
+   let match;for(let n=0;n<4;n++){match=(await list()).find(x=>x.id===flipId&&x.links?.base===link);if(match)break;if(n<3)await sleep(opts.mock?1:1500);}
+   if(!match)return fail('Flipbook created but not yet verified in your Heyzine account. Retry publication to check the same book.',409);
+   if(opts.heyzineShelf){const shelf=encodeURIComponent(opts.heyzineShelf);const members=()=>manage('bookshelf-flipbooks?id='+shelf);let items=await members();if(!Array.isArray(items))throw Error('Invalid bookshelf response.');if(!items.some(x=>x.id===flipId)){await manage('bookshelf-add',{id:opts.heyzineShelf,flipbook_id:flipId});items=await members();if(!Array.isArray(items)||!items.some(x=>x.id===flipId))throw Error('Bookshelf membership not confirmed.');}}
+  }catch(e){return fail('Flipbook created, but library verification failed. Retry the same publication. '+e.message,502);}}
+  const result=await invoke(engine,'POST',courseRoute+'/bookstatus',{url:link,message:simulated?'Simulated Heyzine publication.':opts.heyzineShelf?'Published and verified in Heyzine account and bookshelf.':'Published and verified in Heyzine account library.'});
+  return result.code>=300?result:{...result,publicationTicket:await store.get(pointer,{type:'text'})};
+ };
+ let books=[];
+ if(!simulated){
+  if(!opts.heyzineKey)return fail('Heyzine management key is needed to verify your account library.',503);
+  try{books=await list();}catch{return fail('Could not verify the Heyzine catalogue. Check the management key and plan. Your complete PDF is safe.',503);}
+  const matches=books.filter(x=>x.private===marker&&Number(x.pages)===Number(c.bookPages)&&validLink(x.links?.base));
+  if(matches.length>1)return fail('Multiple Heyzine books match this revision. Check your dashboard before retrying.',409);
+  const existing=matches[0]||books.find(x=>x.links?.base===c.bookFlipbook&&validLink(c.bookFlipbook)&&Number(x.pages)===Number(c.bookPages));
+  if(existing){await store.setJSON(attemptKey,{...attempt,state:'processed',link:existing.links.base,flipId:existing.id});return finish(existing.links.base,existing.id);}
+  if(c.bookFlipbook&&!attempt)return fail('Saved flipbook link is not in this Heyzine account. Check the account and existing link before creating a replacement.',409);
+ }
+ if(attempt?.state==='processed'&&validLink(attempt.link))return finish(attempt.link,attempt.flipId);
+ if(simulated&&c.bookFlipbook)return finish(c.bookFlipbook,'mock.pdf');
  const legacy=attempt&&!attempt.payload;
  if(legacy&&body.retryConfirmed!==true)return fail('Previous conversion not confirmed. Check Heyzine, then use Publish complete book to retry the existing PDF.',409);
  const fresh=!attempt||attempt.state==='failed';
  if(attempt?.state==='failed'&&body.retryConfirmed!==true)return fail('Heyzine reported a failed conversion. Check the dashboard and retry manually.',409);
- if(!opts.mock&&books.length>=opts.heyzineLimit)return fail('Heyzine publication allowance reached. Complete PDF and library edition are safe.',409);
+ if(!simulated&&fresh&&books.length>=opts.heyzineLimit)return fail('Heyzine publication allowance reached. Complete PDF and library edition are safe.',409);
  let origin;try{const u=new URL(opts.siteUrl);if(u.protocol!=='https:'||u.username||u.password)throw Error();origin=u.origin;}catch{return fail('Netlify site URL is unavailable or not HTTPS.',503);}
  let token=await store.get(pointer,{type:'text'});
  if(fresh||! /^[a-f0-9]{64}$/.test(token||'')){token=randomBytes(32).toString('hex');await store.set(pointer,token);}
@@ -88,26 +106,24 @@ async function publishPdf(store,engine,m,route,body,opts){
  // Verify that the direct PDF URL is publicly retrievable without a pilot session before sending it to Heyzine.
  if(!opts.mock){try{const r=await fetch(request.pdf,{method:'HEAD',redirect:'manual',signal:AbortSignal.timeout(15000)});if(!r.ok||!r.headers.get('content-type')?.includes('application/pdf'))return fail('Heyzine PDF export check failed (HTTP '+r.status+'). The direct PDF must be accessible without sign-in or redirects.',502);}catch{return fail('The direct PDF export could not be reached. Your complete PDF is safe.',502);}}
  attempt={at:attempt?.at||Date.now(),payload:request,state:'pending'};await store.setJSON(attemptKey,attempt);
- let link;
- if(opts.mock&&!opts.publishFetch){link='https://heyzine.com/flip-book/mock-publication.html';}
+ let link,flipId;
+ if(opts.mock&&!opts.publishFetch){link='https://heyzine.com/flip-book/mock-publication.html';flipId='mock.pdf';}
  else{
   // Heyzine documents repeated calls with identical parameters as status checks, not new conversions.
   for(let n=0;n<30;n++){
    let r,j;try{r=await (opts.publishFetch||fetch)('https://heyzine.com/api1/async',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(15000)});j=await r.json();}catch{return fail('Heyzine did not return a readable response. Retry to check the same conversion; no new textbook is needed.',502);}
    if(j?.state==='failed'){await store.setJSON(attemptKey,{...attempt,state:'failed'});return fail('Heyzine reported that conversion failed (HTTP '+r.status+'). Check Heyzine before retrying.',502);}
    if(!r.ok||j?.error||j?.success===false)return fail('Heyzine rejected the conversion request (HTTP '+r.status+'). Check the Client ID, API access and account allowance. Retrying checks the same request.',502);
-   if(j?.state==='processed'&&validLink(j.url)){link=j.url;break;}
+   if(j?.state==='processed'&&validLink(j.url)){link=j.url;flipId=j.id;break;}
    if(j?.state!=='started')return fail('Heyzine returned an unexpected conversion status. Check your dashboard, then retry the same request.',502);
    if(n<29)await sleep(opts.mock?1:4000);
   }
  }
  if(!validLink(link))return fail('Heyzine conversion is still pending. Use Publish complete book to check the same request again.',409);
- await store.setJSON(attemptKey,{...attempt,state:'processed',link});
- const result=await invoke(engine,'POST',courseRoute+'/bookstatus',{url:link,message:'Complete course flipbook published.'});
- if(result.code>=300)return result;
- return {...result,publicationTicket:token};
+ await store.setJSON(attemptKey,{...attempt,state:'processed',link,flipId});
+ return finish(link,flipId);
 }
-export function allowedMutation(route){return /^\/api\/(courses|inspire|check|campus\/enroll|courses\/[0-9a-f-]{36}\/(refine|approve|addintro|generate|redesigncover|rename|share|withdraw|retypeset|attach|bookattach|completebook|professor|assessmentopen|assessmentcreate|assessmentsubmit))$/.test(route);}
+export function allowedMutation(route){return /^\/api\/(courses|inspire|check|campus\/enroll|courses\/[0-9a-f-]{36}\/(refine|approve|addintro|generate|redesigncover|rename|share|withdraw|retypeset|attach|bookattach|completebook|publish|professor|assessmentopen|assessmentcreate|assessmentsubmit))$/.test(route);}
 export function allowedRead(route){return /^\/api\/(status|activity|campus|courses|courses\/[0-9a-f-]{36}(\/knowledgemap)?)$/.test(route);}
 export async function runJob(store,{id,route,body,step=0},opts){
  if(!idOK(id)||!allowedMutation(route)||!Number.isInteger(step)||step<0||step>30)return;
@@ -145,5 +161,5 @@ export async function runJob(store,{id,route,body,step=0},opts){
  }catch(e){console.error('Pilot job failed:',e?.message);if(step===0)await store.setJSON('result/'+id,{code:500,data:{error:'Cloud task failed. Check engine activity and retry unfinished work.'}});}
  finally{fs.rmSync(dir,{recursive:true,force:true});if(!handedOff)await release(store,id,lane);}
 }
-export function options(env=process.env){return {siteUrl:env.URL||'https://metacourses.academy',root:[process.cwd(),path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),'/var/task'].find(p=>fs.existsSync(path.join(p,'public/assets/demo-cover.jpg')))||process.cwd(),key:env.OPENAI_API_KEY||'',client:env.HEYZINE_CLIENT_ID||'',heyzineKey:env.HEYZINE_API_KEY||'',heyzineLimit:Number(env.HEYZINE_MAX_BOOKS)||5,textModel:env.OPENAI_TEXT_MODEL||'gpt-6.2-astra',imageModel:env.OPENAI_IMAGE_MODEL||'gpt-image-1.5',mock:false};}
+export function options(env=process.env){return {siteUrl:env.URL||'https://metacourses.academy',root:[process.cwd(),path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),'/var/task'].find(p=>fs.existsSync(path.join(p,'public/assets/demo-cover.jpg')))||process.cwd(),key:env.OPENAI_API_KEY||'',client:env.HEYZINE_CLIENT_ID||'',heyzineKey:env.HEYZINE_API_KEY||'',heyzineShelf:env.HEYZINE_BOOKSHELF_ID||'',heyzineLimit:Number(env.HEYZINE_MAX_BOOKS)||5,textModel:env.OPENAI_TEXT_MODEL||'gpt-6.2-astra',imageModel:env.OPENAI_IMAGE_MODEL||'gpt-image-1.5',mock:false};}
 export const newJobId=()=>randomUUID();
