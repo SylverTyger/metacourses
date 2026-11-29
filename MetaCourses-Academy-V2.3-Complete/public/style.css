@@ -35,3 +35,5 @@ dialog{background:linear-gradient(150deg,#182844,#0a1328 70%);border:1px solid #
 @media(max-width:550px){.library{padding:50px 6%}.library:before,.library:after{opacity:.38;width:50%}.study-banner:after{background:linear-gradient(90deg,#070e23ed,#070e2399)}.study-banner:before{background-size:cover}}
 main section[id]{scroll-margin-top:90px}
 .pilot-login{max-width:min(540px,92vw);padding:35px}.pilot-login h2{font:36px Georgia,serif;color:#ffe3b1}.pilot-login label,.pilot-login input{display:block;width:100%;margin:12px 0}.pilot-login #pilot-error{color:#ffbcb5}.pilot-login::backdrop{background:#060b18bb;backdrop-filter:blur(5px)}
+
+.native-reader{width:100%;height: min(76vh,850px);min-height:420px;border:1px solid #aa854855;border-radius:12px;background:#090f20}
