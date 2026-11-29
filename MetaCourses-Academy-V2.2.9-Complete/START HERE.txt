@@ -1,0 +1,26 @@
+METACOURSES.ACADEMY · V2.2.9 · PRIVATE ONLINE PILOT
+==================================================
+This is a separate deployable edition of the local Course Engine. It includes the approved Academy hero and Motion Potion transitions, the original Architecture of Reality sample PDF/Heyzine link, course creation, introductions, integrated-title covers, study rooms, library enrolment and publication, Professor Elara, and formative assessment.
+
+DEPLOY (Netlify credit-based plan with Background Functions)
+1. For the existing pilot, upload the CONTENTS of this archive into the existing GitHub build base directory MetaCourses-Academy 2. Overwrite matching files. Do not create another enclosing folder, change the Netlify project, delete any data or copy secrets. For a fresh installation only, use a new private repository.
+2. In Netlify: Add new project > Import an existing project > GitHub > select that repository. The netlify.toml supplies publish directory public, functions directory netlify/functions, and Node 22. Let Netlify install dependencies. If the project is private by default, make the site reachable to external visitors; the application has its own invitation-code gate. Do not enable public access to the API keys.
+3. Project configuration > Environment variables. Add these variables with production/runtime Functions scope (all scopes if your account does not offer a scope selector):
+   OPENAI_API_KEY = your existing API key (never place it in GitHub or chat)
+   OPENAI_TEXT_MODEL = gpt-6.2-astra (same identifier as your working local Astra configuration)
+   OPENAI_IMAGE_MODEL = gpt-image-1.5
+   PILOT_ACCESS_CODE = a NEW, strong random password of at least 20 characters; share privately only with intended reviewers. Generate one in your password manager. This is NOT an OpenAI key.
+   HEYZINE_CLIENT_ID = your existing Heyzine Client ID.
+   HEYZINE_API_KEY = optional management API key for account checks. Never paste keys into public code.
+4. Deploy again after setting variables. Open the actual netlify.app URL, enter your pilot access code, then open Engine status > Check OpenAI. In the Campus Library, enrol in the Architecture of Reality sample and check the PDF/Heyzine reader. Then try creating a 3-module introductory course, approve the curriculum and explicitly create only Module 00. Confirm the persistent progress works and the PDF survives a browser reload. Ask Elara a question and try an assessment on the newly generated module.
+5. Only after the netlify.app URL works: Domain management > Add a domain > Add a domain you already own > metacourses.academy. Keep your registrar DNS if you prefer. Follow Netlify's exact DNS instructions; for its standard external DNS setup, apex @ A points to 75.2.60.5, and www CNAME points to the actual assigned netlify.app hostname. Remove only conflicting web A/AAAA/CNAME records; retain mail and verification records. Wait for DNS verification and HTTPS. Test both domain variants.
+6. Send Melanie the HTTPS site URL and the pilot access code separately. The sample is public static material, but all course APIs and newly generated assets require the code. Do not distribute the code widely.
+
+IMPORTANT LIMITATIONS
+- Shared invitation-only pilot workspace, NOT individual student accounts. Anyone with the code can see and alter pilot courses/assessments. Do not enter private student information. Changing the code invalidates sessions but does not erase saved data.
+- New cloud workspace. Your Mac data and secrets are not included or migrated. The original Architecture of Reality sample is included. Campus publishing is shared within the pilot only.
+- Uses Netlify Blobs with strong reads and a conditional single-job lease. One module per request, no generate-all, maximum one generated illustration per module. Netlify background functions have a 15-minute limit; slow provider calls can be interrupted. Saved checkpoints can be resumed after the lease expires (up to 17 minutes from start). Do not repeatedly retry paid requests. A failed stage may have consumed API credits.
+- The invitation code is a pilot security control, not production authentication. No hard billing cap is implemented; set provider usage alerts and monitor Netlify credits. The pilot does not expose your API keys to the browser. One-click Heyzine publishing is available above the PDF reader for an original finished module without a flipbook. Automatic publishing after generation is not enabled. Check your Heyzine allowance before publishing; existing books may be removed on limited plans. Published Heyzine links may be public outside this pilot, so check sharing permissions before attaching.
+- Offline tests use an in-memory Blob substitute and simulated AI. Netlify dependencies could not be installed in the build environment (network disabled). Actual Netlify build, storage, provider access, timeout behaviour and domain HTTPS must be verified on your account before sharing. Do not treat this as a production-ready multi-student service.
+
+Source tests: npm test (no dependency installation required for these offline tests).
