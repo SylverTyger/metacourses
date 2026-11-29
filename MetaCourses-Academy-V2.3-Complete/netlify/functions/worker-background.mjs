@@ -1,0 +1,5 @@
+import {getStore} from '@netlify/blobs';
+import {sign,runJob,options} from '../../cloud/bridge.mjs';
+import {timingSafeEqual} from 'node:crypto';
+export default async function handler(req){const code=process.env.PILOT_ACCESS_CODE||'';if(code.length<20||req.method!=='POST')return;const payload=await req.text();if(payload.length>43000)return;const actual=Buffer.from(req.headers.get('x-mc-worker')||'');const expected=Buffer.from(sign(code,'worker:'+payload));if(actual.length!==expected.length||!timingSafeEqual(actual,expected))return;const store=getStore({name:'academy-pilot-v1',consistency:'strong'});const opts=options();opts.dispatch=async job=>{const body=JSON.stringify(job);const origin=new URL(process.env.URL||req.url).origin;const r=await fetch(origin+'/.netlify/functions/worker-background',{method:'POST',headers:{'content-type':'application/json','x-mc-worker':sign(code,'worker:'+body)},body,signal:AbortSignal.timeout(12000)});if(r.status!==202)throw Error('Continuation worker not accepted');};await runJob(store,JSON.parse(payload),opts);}
+export const config={background:true};
