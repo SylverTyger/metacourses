@@ -44,3 +44,19 @@ test('conversion link alone is not a publication success; retry verifies the sav
  const first=await task(store,r+'/publish',{confirmed:true},o);assert.equal(first.code,409);assert.equal((await readState(store,r,opts)).data.bookFlipbook,undefined);
  books=[{id:'pending.pdf',private:marker,pages:before.bookPages,links:{base:url}}];const second=await task(store,r+'/publish',{confirmed:true},o);assert.equal(second.code,202);assert.equal(calls,1);assert.equal((await readState(store,r,opts)).data.bookFlipbook,url);
 });
+test('account verification accepts exact book ID even when the catalogue link differs',async()=>{
+ const store=new MemoryStore();const {data:c}=await task(store,'/api/courses',{topic:'Futurism',goal:'Understand futures studies',level:'Complete beginner',count:3,artCount:0});const r='/api/courses/'+c.id;
+ await task(store,r+'/approve',{confirmed:true,libraryConsent:true});let calls=0,books=[];
+ const id='same-id.pdf',url='https://heyzine.com/flip-book/initial.html',canonical='https://heyzine.com/flip-book/canonical.html';
+ const o={...opts,client:'client',heyzineKey:'key',managementFetch:async()=>Response.json(books),publishFetch:async()=>{calls++;books=[{id,links:{base:canonical}}];return Response.json({state:'processed',id,url});}};
+ const result=await task(store,r+'/publish',{confirmed:true},o);assert.equal(result.code,202,JSON.stringify(result));assert.equal((await readState(store,r,opts)).data.bookFlipbook,canonical);
+ assert.equal((await task(store,r+'/publish',{confirmed:true},o)).code,202);assert.equal(calls,1);
+});
+test('account verification accepts exact book link when the conversion ID is absent',async()=>{
+ const store=new MemoryStore();const {data:c}=await task(store,'/api/courses',{topic:'Futurism',goal:'Understand futures studies',level:'Complete beginner',count:3,artCount:0});const r='/api/courses/'+c.id;
+ await task(store,r+'/approve',{confirmed:true,libraryConsent:true});let calls=0,books=[];
+ const url='https://heyzine.com/flip-book/identity.html';
+ const o={...opts,client:'client',heyzineKey:'key',managementFetch:async()=>Response.json(books),publishFetch:async()=>{calls++;books=[{id:'actual-id.pdf',links:{base:url}}];return Response.json({state:'processed',url});}};
+ assert.equal((await task(store,r+'/publish',{confirmed:true},o)).code,202);assert.equal((await readState(store,r,opts)).data.bookFlipbook,url);
+ assert.equal((await task(store,r+'/publish',{confirmed:true},o)).code,202);assert.equal(calls,1);
+});

@@ -71,8 +71,19 @@ async function publishPdf(store,engine,m,route,body,opts){
  const simulated=opts.mock&&!opts.managementFetch;
  const finish=async(link,flipId)=>{
   if(!simulated){try{
-   let match;for(let n=0;n<4;n++){match=(await list()).find(x=>x.id===flipId&&x.links?.base===link);if(match)break;if(n<3)await sleep(opts.mock?1:1500);}
-   if(!match)return fail('Flipbook created but not yet verified in your Heyzine account. Retry publication to check the same book.',409);
+   let match, catalogue=[];
+   for(let n=0;n<4;n++){
+    catalogue=await list();
+    // The authenticated account is authoritative. Either exact identity is enough;
+    // require a unique match and reject conflicting ID/URL matches.
+    const candidates=catalogue.filter(x=>(typeof flipId==='string'&&flipId.length>0&&x.id===flipId)||x.links?.base===link);
+    if(candidates.length>1)return fail('Heyzine returned conflicting book identities. Check the account dashboard before retrying.',409);
+    match=candidates[0];if(match)break;if(n<3)await sleep(opts.mock?1:1500);
+   }
+   if(!match)return fail('Heyzine converted the PDF, but book '+new URL(link).pathname.split('/').at(-1)+' is absent from the authenticated account catalogue ('+catalogue.length+' books returned). Check that HEYZINE_CLIENT_ID and HEYZINE_API_KEY belong to the same Heyzine account. Retry checks the saved conversion without creating another.',409);
+   if(validLink(match.links?.base))link=match.links.base;
+   if(typeof match.id==='string'&&match.id)flipId=match.id;
+   await store.setJSON(attemptKey,{...attempt,state:'processed',link,flipId});
    if(opts.heyzineShelf){const shelf=encodeURIComponent(opts.heyzineShelf);const members=()=>manage('bookshelf-flipbooks?id='+shelf);let items=await members();if(!Array.isArray(items))throw Error('Invalid bookshelf response.');if(!items.some(x=>x.id===flipId)){await manage('bookshelf-add',{id:opts.heyzineShelf,flipbook_id:flipId});items=await members();if(!Array.isArray(items)||!items.some(x=>x.id===flipId))throw Error('Bookshelf membership not confirmed.');}}
   }catch(e){return fail('Flipbook created, but library verification failed. Retry the same publication. '+e.message,502);}}
   const result=await invoke(engine,'POST',courseRoute+'/bookstatus',{url:link,message:simulated?'Simulated Heyzine publication.':opts.heyzineShelf?'Published and verified in Heyzine account and bookshelf.':'Published and verified in Heyzine account library.'});
