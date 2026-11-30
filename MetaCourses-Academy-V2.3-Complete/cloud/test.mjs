@@ -60,3 +60,15 @@ test('account verification accepts exact book link when the conversion ID is abs
  assert.equal((await task(store,r+'/publish',{confirmed:true},o)).code,202);assert.equal((await readState(store,r,opts)).data.bookFlipbook,url);
  assert.equal((await task(store,r+'/publish',{confirmed:true},o)).code,202);assert.equal(calls,1);
 });
+test('explicit replacement of absent conversion uses a new export URL and corrected Client ID, preserves PDF and verifies new book',async()=>{
+ const store=new MemoryStore();const {data:c}=await task(store,'/api/courses',{topic:'Futurism',goal:'Understand futures studies',level:'Complete beginner',count:3,artCount:0});const r='/api/courses/'+c.id;
+ await task(store,r+'/approve',{confirmed:true,libraryConsent:true});const before=(await manifest(store)).files[c.id+'/complete-course.pdf'].hash;let books=[],requests=[];
+ const old='https://heyzine.com/flip-book/old.html',fresh='https://heyzine.com/flip-book/new.html';
+ const o={...opts,client:'old-client',heyzineKey:'key',managementFetch:async()=>Response.json(books),publishFetch:async(u,req)=>{const p=JSON.parse(req.body);requests.push(p);if(p.client_id==='old-client')return Response.json({state:'processed',id:'old.pdf',url:old});books=[{id:'new.pdf',links:{base:fresh}}];return Response.json({state:'processed',id:'new.pdf',url:fresh});}};
+ assert.equal((await task(store,r+'/publish',{confirmed:true},o)).code,409);
+ const corrected={...o,client:'corrected-client'};
+ assert.equal((await task(store,r+'/publish',{confirmed:true},corrected)).code,409);assert.equal(requests.length,1);
+ assert.equal((await task(store,r+'/publish',{confirmed:true,replaceMissingLink:old},corrected)).code,202);assert.equal(requests.length,2);assert.notEqual(requests[0].pdf,requests[1].pdf);assert.equal(requests[1].client_id,'corrected-client');
+ assert.equal((await readState(store,r,opts)).data.bookFlipbook,fresh);assert.equal((await manifest(store)).files[c.id+'/complete-course.pdf'].hash,before);
+ assert.equal((await task(store,r+'/publish',{confirmed:true,replaceMissingLink:old},corrected)).code,202);assert.equal(requests.length,2);
+});

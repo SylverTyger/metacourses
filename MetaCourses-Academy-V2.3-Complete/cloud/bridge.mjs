@@ -80,7 +80,7 @@ async function publishPdf(store,engine,m,route,body,opts){
     if(candidates.length>1)return fail('Heyzine returned conflicting book identities. Check the account dashboard before retrying.',409);
     match=candidates[0];if(match)break;if(n<3)await sleep(opts.mock?1:1500);
    }
-   if(!match)return fail('Heyzine converted the PDF, but book '+new URL(link).pathname.split('/').at(-1)+' is absent from the authenticated account catalogue ('+catalogue.length+' books returned). Check that HEYZINE_CLIENT_ID and HEYZINE_API_KEY belong to the same Heyzine account. Retry checks the saved conversion without creating another.',409);
+   if(!match)return fail('Heyzine converted the PDF, but book '+new URL(link).pathname.split('/').at(-1)+' is absent from the authenticated account catalogue ('+catalogue.length+' books returned). Check that HEYZINE_CLIENT_ID and HEYZINE_API_KEY belong to the same Heyzine account. Normal retry checks the saved conversion only. If you corrected your credentials, use Replace missing Heyzine conversion to submit the existing PDF again.',409);
    if(validLink(match.links?.base))link=match.links.base;
    if(typeof match.id==='string'&&match.id)flipId=match.id;
    await store.setJSON(attemptKey,{...attempt,state:'processed',link,flipId});
@@ -99,15 +99,23 @@ async function publishPdf(store,engine,m,route,body,opts){
   if(existing){await store.setJSON(attemptKey,{...attempt,state:'processed',link:existing.links.base,flipId:existing.id});return finish(existing.links.base,existing.id);}
   if(c.bookFlipbook&&!attempt)return fail('Saved flipbook link is not in this Heyzine account. Check the account and existing link before creating a replacement.',409);
  }
- if(attempt?.state==='processed'&&validLink(attempt.link))return finish(attempt.link,attempt.flipId);
+ // A normal retry is verification-only. Replacing a missing conversion requires explicit confirmation and its exact old URL.
+ let replace=false;
+ if(attempt?.state==='processed'&&validLink(attempt.link)){
+  if(body.replaceMissingLink!==attempt.link)return finish(attempt.link,attempt.flipId);
+  if(simulated)return finish(attempt.link,attempt.flipId);
+  if(books.some(x=>(attempt.flipId&&x.id===attempt.flipId)||x.links?.base===attempt.link))return finish(attempt.link,attempt.flipId);
+  replace=true;
+ }else if(body.replaceMissingLink)return fail('The saved conversion has changed. Use normal publication retry to check it.',409);
  if(simulated&&c.bookFlipbook)return finish(c.bookFlipbook,'mock.pdf');
  const legacy=attempt&&!attempt.payload;
  if(legacy&&body.retryConfirmed!==true)return fail('Previous conversion not confirmed. Check Heyzine, then use Publish complete book to retry the existing PDF.',409);
- const fresh=!attempt||attempt.state==='failed';
+ const fresh=replace||!attempt||attempt.state==='failed';
  if(attempt?.state==='failed'&&body.retryConfirmed!==true)return fail('Heyzine reported a failed conversion. Check the dashboard and retry manually.',409);
  if(!simulated&&fresh&&books.length>=opts.heyzineLimit)return fail('Heyzine publication allowance reached. Complete PDF and library edition are safe.',409);
  let origin;try{const u=new URL(opts.siteUrl);if(u.protocol!=='https:'||u.username||u.password)throw Error();origin=u.origin;}catch{return fail('Netlify site URL is unavailable or not HTTPS.',503);}
  let token=await store.get(pointer,{type:'text'});
+ if(replace){await store.setJSON(attemptKey+'/history/'+randomUUID(),{...attempt,replacedAt:Date.now()});}
  if(fresh||! /^[a-f0-9]{64}$/.test(token||'')){token=randomBytes(32).toString('hex');await store.set(pointer,token);}
  const ticket={rel,hash:entry.hash,expires:Date.now()+30*60000};await store.setJSON(exportKey(token),ticket);
  const pdf=origin+'/.netlify/functions/api/export/'+token;
@@ -116,7 +124,7 @@ async function publishPdf(store,engine,m,route,body,opts){
  const payload={...request,client_id:opts.client};
  // Verify that the direct PDF URL is publicly retrievable without a pilot session before sending it to Heyzine.
  if(!opts.mock){try{const r=await fetch(request.pdf,{method:'HEAD',redirect:'manual',signal:AbortSignal.timeout(15000)});if(!r.ok||!r.headers.get('content-type')?.includes('application/pdf'))return fail('Heyzine PDF export check failed (HTTP '+r.status+'). The direct PDF must be accessible without sign-in or redirects.',502);}catch{return fail('The direct PDF export could not be reached. Your complete PDF is safe.',502);}}
- attempt={at:attempt?.at||Date.now(),payload:request,state:'pending'};await store.setJSON(attemptKey,attempt);
+ attempt={at:replace?Date.now():(attempt?.at||Date.now()),payload:request,state:'pending'};await store.setJSON(attemptKey,attempt);
  let link,flipId;
  if(opts.mock&&!opts.publishFetch){link='https://heyzine.com/flip-book/mock-publication.html';flipId='mock.pdf';}
  else{
